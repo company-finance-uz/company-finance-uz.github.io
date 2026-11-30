@@ -432,7 +432,7 @@ async function exportOps() {
     return [d, (o.op_time || "").slice(0, 5), tname(o), o.category || "", o.counterparty || "", o.account || "", o.to_account || "", sg * (+o.amount || 0), o.currency || "UZS", +o.rate || null,
       Math.round(sg * uzs(o) * 100) / 100, o.amount_to != null ? +o.amount_to : null, prj(o.project_id), dbt, o.who || "", o.note || ""];
   });
-  const ws = X.utils.aoa_to_sheet([head, ...rows], { cellDates: true });
+  const ws = X.utils.aoa_to_sheet([head, ...rows], { cellDates: true, dateNF: "dd.mm.yyyy" });
   ws["!cols"] = [11, 7, 9, 22, 26, 18, 18, 15, 7, 9, 16, 15, 28, 22, 14, 60].map(w => ({ wch: w }));
   ws["!autofilter"] = { ref: X.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: rows.length, c: head.length - 1 } }) };
   ws["!freeze"] = { xSplit: 0, ySplit: 1 };

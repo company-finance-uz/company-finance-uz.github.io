@@ -411,6 +411,41 @@ function projCard(p) {
   <div class="row" style="gap:6px;font-size:13px">${docBadge(p)}${curStage(p) ? `<span class="muted">Этап: ${esc(curStage(p))}</span>` : ""}</div>
   ${m.debt > 0 ? `<span style="font-size:13px">Долг заказчика: <b class="num neg">${money(m.debt, m.cur)}</b></span>` : ""}</a>`;
 }
+// Выгрузка операций в Excel (SheetJS грузится только по нажатию)
+let xlsxLib = null;
+function loadXlsx() {
+  if (window.XLSX) return Promise.resolve(window.XLSX);
+  if (!xlsxLib) xlsxLib = new Promise((ok, bad) => { const sc = document.createElement("script"); sc.src = "https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"; sc.onload = () => ok(window.XLSX); sc.onerror = () => { xlsxLib = null; bad(new Error("Не удалось загрузить модуль Excel. Проверьте интернет и попробуйте ещё раз.")); }; document.head.appendChild(sc); });
+  return xlsxLib;
+}
+async function exportOps() {
+  const list = filteredOps(), f = S.f;
+  if (!list.length) { toast("Нет операций для выгрузки"); return; }
+  let X; try { X = await loadXlsx(); } catch (e) { toast(e.message); return; }
+  const prj = id => (S.projects.find(p => p.id === id) || {}).name || "";
+  const tname = o => o.type === "in" ? "Приход" : o.type === "out" ? "Расход" : "Перевод";
+  const head = ["Дата", "Время", "Тип", "Категория", "Контрагент", "Счёт", "На счёт", "Сумма", "Валюта", "Курс", "Сумма в сумах", "Пришло на счёт", "Проект", "Долг", "Кто взял", "Комментарий"];
+  const rows = [...list].sort((a, b) => sortOps(b, a)).map(o => {
+    const sg = o.type === "out" || (o.type === "transfer" && !(f.account && o.to_account === f.account)) ? -1 : 1;
+    const dbt = o.debt_id ? (S.debts.find(d => d.id === o.debt_id) || {}).party || "" : "";
+    const d = o.op_date ? new Date(o.op_date + "T00:00:00") : null;
+    return [d, (o.op_time || "").slice(0, 5), tname(o), o.category || "", o.counterparty || "", o.account || "", o.to_account || "", sg * (+o.amount || 0), o.currency || "UZS", +o.rate || null,
+      Math.round(sg * uzs(o) * 100) / 100, o.amount_to != null ? +o.amount_to : null, prj(o.project_id), dbt, o.who || "", o.note || ""];
+  });
+  const ws = X.utils.aoa_to_sheet([head, ...rows], { cellDates: true });
+  ws["!cols"] = [11, 7, 9, 22, 26, 18, 18, 15, 7, 9, 16, 15, 28, 22, 14, 60].map(w => ({ wch: w }));
+  ws["!autofilter"] = { ref: X.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: rows.length, c: head.length - 1 } }) };
+  ws["!freeze"] = { xSplit: 0, ySplit: 1 };
+  for (let r = 1; r <= rows.length; r++) {
+    const c0 = ws[X.utils.encode_cell({ r, c: 0 })]; if (c0) c0.z = "dd.mm.yyyy";
+    [7, 10, 11].forEach(c => { const cell = ws[X.utils.encode_cell({ r, c })]; if (cell && cell.t === "n") cell.z = "#,##0.00"; });
+  }
+  const wb = X.utils.book_new(); X.utils.book_append_sheet(wb, ws, "Операции");
+  const part = [isMy() ? "мои" : "компания", f.month ? f.month : "", f.account || ""].filter(Boolean).join("_").replace(/[^\wа-яё_-]+/gi, "-");
+  X.writeFile(wb, `Операции_${part}_${today()}.xlsx`);
+  toast(`Скачано: ${rows.length} операций`);
+}
+
 function opsTable(list, compact) {
   const prj = id => (S.projects.find(p => p.id === id) || {}).name || "";
   return `<div class="tbl-wrap"><table><thead><tr><th>Дата</th><th>Операция</th>${compact ? "" : '<th class="hide-m">Счёт</th><th class="hide-m">Кто взял</th>'}<th class="r">Сумма</th></tr></thead><tbody>${list.map(o => {
@@ -588,7 +623,7 @@ function vOps() {
   const opt = (arr, val, all) => `<option value="">${all}</option>` + arr.map(x => Array.isArray(x) ? `<option value="${esc(x[0])}"${x[0] === val ? " selected" : ""}>${esc(x[1])}</option>` : `<option${x === val ? " selected" : ""}>${esc(x)}</option>`).join("");
   const whos = [...new Set([...s.people, ...S.ops.map(o => o.who).filter(Boolean)])];
   const cats = [...new Set([...s.out_cats, ...s.in_cats, ...S.ops.map(o => o.category).filter(Boolean)])];
-  $("#app").innerHTML = `<div class="row between"><h1>${isMy() ? "Мои операции" : "Операции компании"}</h1>${canWrite() ? '<button class="btn primary" data-act="new-op">+ Операция</button>' : ""}</div>
+  $("#app").innerHTML = `<div class="row between"><h1>${isMy() ? "Мои операции" : "Операции компании"}</h1><div class="row"><button class="btn" data-act="export-ops" title="Скачать операции, которые сейчас показаны (с учётом фильтров)">Скачать в Excel</button>${canWrite() ? '<button class="btn primary" data-act="new-op">+ Операция</button>' : ""}</div></div>
   <div class="filters">
     <select id="f-type" aria-label="Тип">${opt([["in", "Приход"], ["out", "Расход"], ["transfer", "Переводы между счетами"]], f.type, "Все типы")}</select>
     <select id="f-month" aria-label="Месяц">${opt(months().map(m => [m, monthName(m)]), f.month, "Все месяцы")}</select>
@@ -1085,6 +1120,7 @@ document.addEventListener("click", async e => {
   else if (a === "profile") { closeMenu(); profileModal(); }
   else if (a === "logout") { closeMenu(); await S.sb.auth.signOut(); }
   else if (a === "open-file") { e.preventDefault(); openFile(t.dataset.path); }
+  else if (a === "export-ops") exportOps();
   else if (a === "new-op") { if (canWrite()) opModal(null, { type: t.dataset.type, project: t.dataset.project }); }
   else if (a === "new-project") projModal(null);
   else if (a === "edit-project") projModal(S.projects.find(x => x.id === t.dataset.id));

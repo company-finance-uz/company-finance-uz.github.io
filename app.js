@@ -337,7 +337,7 @@ const views = () => isMy() ? [["my", "Обзор"], ["my-ops", "Операции
   : [["overview", "Главная"], ["projects", "Проекты"], ["ops", "Операции"], ...(isFull() ? [["debts", "Долги"]] : []), ["cashflow", "Cash flow"], ["accounts", "Счета"], ...(isOwner() ? [["users", "Пользователи"]] : [])];
 const route = () => location.hash.slice(1) || "overview";
 function navs() {
-  const r = route(), cur = r.startsWith("project-") ? "projects" : r.startsWith("chain-") ? "ops" : r;
+  const r = route(), cur = r.startsWith("project-") ? "projects" : r.startsWith("chain-") || r === "byacc" ? "ops" : r === "my-byacc" ? "my-ops" : r;
   const h = views().map(([k, t]) => `<a href="#${k}"${k === cur ? ' aria-current="page"' : ""}>${t}</a>`).join("");
   $("#tabs").innerHTML = h;
   $("#modesw").innerHTML = `<a href="#overview"${isMy() ? "" : ' aria-current="page"'}>Компания</a><a href="#my"${isMy() ? ' aria-current="page"' : ""}>Мои финансы</a>`;
@@ -352,10 +352,12 @@ function render() {
   navs();
   $("#fab").hidden = !canWrite();
   const md = isMy(); if (S._md !== md) { S._md = md; const dk = S.f.debt; S.f = { month: "", account: "", project: "", cat: "", who: "", type: "", chain: "", debt: md ? dk || "" : "" }; S.cfMonth = ""; }
+  if (S.pendingF) { Object.assign(S.f, S.pendingF); S.pendingF = null; }
   buildCtx();
   const r = route();
   if (r === "my") return vOverview();
   if (r === "my-ops") return vOps();
+  if (r === "my-byacc" || r === "byacc") return vByAcc();
   if (r === "my-cashflow") return vCash();
   if (r === "my-accounts") return vAccounts();
   if (r === "my-debts") return vDebts();
@@ -365,6 +367,48 @@ function render() {
 }
 
 /* ================= views ================= */
+// Переключатель вида операций: списком / по счетам
+const opsSwitch = cur => `<nav class="vsw" aria-label="Вид"><a href="#${isMy() ? "my-ops" : "ops"}"${cur === "list" ? ' aria-current="page"' : ""}>Списком</a><a href="#${isMy() ? "my-byacc" : "byacc"}"${cur === "acc" ? ' aria-current="page"' : ""}>По счетам</a></nav>`;
+const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const accOpsOf = name => S.allOps.filter(o => o.account === name || o.to_account === name);
+const accSigned = (o, name) => o.type === "in" ? +o.amount || 0 : o.type === "out" ? -(+o.amount || 0) : o.account === name ? -(+o.amount || 0) : +(o.amount_to != null ? o.amount_to : o.amount) || 0;
+function vByAcc() {
+  if (!S.ba) S.ba = { month: today().slice(0, 7), q: "", hidden: lsGet("cf-ba-hidden", null), wide: lsGet("cf-ba-wide", []) };
+  const B = S.ba, od = st().opening_date, my = isMy();
+  const co = S.allAccounts.filter(a => !a.owner_id), mine = S.allAccounts.filter(a => a.owner_id && a.owner_id === S.me.id);
+  const groups = (my ? [["Мои счета", mine], ["Компания", co]] : [["Компания", co], ["Мои счета", mine]]).filter(g => g[1].length);
+  const all = groups.flatMap(g => g[1]), ops = {}; all.forEach(a => ops[a.name] = accOpsOf(a.name));
+  if (!B.hidden) B.hidden = all.filter(a => !ops[a.name].length).map(a => a.name);
+  const ms = [...new Set(all.flatMap(a => ops[a.name].map(o => (o.op_date || "").slice(0, 7))).filter(Boolean))].sort().reverse();
+  if (B.month && !ms.includes(B.month)) B.month = ms[0] || "";
+  const q = (B.q || "").trim().toLowerCase(), prj = id => (S.projects.find(p => p.id === id) || {}).name || "";
+  const inPer = o => !B.month || (o.op_date || "").startsWith(B.month);
+  const match = o => !q || [o.counterparty, o.category, o.note, o.who, prj(o.project_id), String(o.amount)].some(x => (x || "").toString().toLowerCase().includes(q));
+  const chip = a => `<button class="tgl${B.hidden.includes(a.name) ? "" : " on"}" data-act="ba-tgl" data-acc="${esc(a.name)}" aria-pressed="${!B.hidden.includes(a.name)}">${esc(a.name)}</button>`;
+  const panel = a => {
+    const cur = a.currency || "UZS", bal = ops[a.name].filter(o => o.op_date >= od).reduce((x, o) => x + accSigned(o, a.name), +a.opening || 0);
+    const list = ops[a.name].filter(o => inPer(o) && match(o)).sort(sortOps);
+    const inS = list.reduce((x, o) => x + Math.max(accSigned(o, a.name), 0), 0), outS = list.reduce((x, o) => x + Math.min(accSigned(o, a.name), 0), 0);
+    const wide = B.wide.includes(a.name);
+    const rows = list.map(o => { const v = accSigned(o, a.name), other = o.type === "transfer" ? (o.account === a.name ? "→ " + o.to_account : "← " + o.account) : "";
+      const t = o.type === "transfer" ? other : (o.counterparty || o.category || "Без названия"), sub = [o.type === "transfer" ? o.category : o.category, prj(o.project_id), o.who ? "взял: " + o.who : "", o.note].filter(Boolean).join(" · ");
+      return `<div class="arow" data-op="${esc(o.id)}"><div class="ad num">${fmtDate(o.op_date).slice(0, 5)}${o.op_time ? `<span>${esc(o.op_time.slice(0, 5))}</span>` : ""}</div><div class="at"><b>${esc(t)}</b>${sub ? `<span>${esc(sub)}</span>` : ""}</div><div class="av num ${v >= 0 ? "pos" : "neg"}">${v >= 0 ? "+" : "−"}${money(Math.abs(v), cur)}</div></div>`; }).join("");
+    return `<section class="panel accp${wide ? " wide" : ""}">
+      <div class="accp-h"><div style="min-width:0"><b>${esc(a.name)}</b><div class="k">${a.owner_id ? "личный" : a.business ? "компания" : "компания"}${cur === "USD" ? " · доллары" : ""}</div></div><div style="text-align:right"><div class="num accb ${bal < 0 ? "neg" : ""}">${money(bal, cur)}</div><div class="k">сейчас на счёте</div></div></div>
+      <div class="accp-s"><div><span class="k">Пришло</span><b class="num ${inS ? "pos" : "muted"}">${inS ? "+" : ""}${money(inS, cur)}</b></div><div><span class="k">Ушло</span><b class="num ${outS ? "neg" : "muted"}">${outS ? "−" : ""}${money(-outS, cur)}</b></div><div><span class="k">Итог</span><b class="num">${Math.abs(inS + outS) < 0.005 ? "" : inS + outS > 0 ? "+" : "−"}${money(Math.abs(inS + outS), cur)}</b></div></div>
+      <div class="accp-l">${rows || `<div class="empty" style="padding:22px 12px">Нет операций${B.month ? " за " + monthName(B.month).toLowerCase() : ""}${q ? " по поиску" : ""}</div>`}</div>
+      <div class="accp-f"><span class="k">${list.length} опер.</span><span class="row" style="gap:6px"><button class="btn small" data-act="ba-all" data-acc="${esc(a.name)}" data-mine="${a.owner_id ? 1 : ""}">Все операции</button><button class="btn small" data-act="ba-xls" data-acc="${esc(a.name)}"${list.length ? "" : " disabled"}>Excel</button><button class="btn small" data-act="ba-wide" data-acc="${esc(a.name)}" title="${wide ? "Свернуть" : "Во всю ширину"}" aria-label="${wide ? "Свернуть" : "Во всю ширину"}">${wide ? "⤡" : "⤢"}</button><button class="btn small" data-act="ba-tgl" data-acc="${esc(a.name)}" title="Скрыть окно" aria-label="Скрыть окно">✕</button></span></div>
+    </section>`; };
+  const shown = all.filter(a => !B.hidden.includes(a.name));
+  $("#app").innerHTML = `<div class="row between"><div class="row" style="gap:14px"><h1>Операции по счетам</h1>${opsSwitch("acc")}</div></div>
+  <div class="filters"><select id="ba-month" aria-label="Период"><option value="">Весь период</option>${ms.map(m => `<option value="${m}"${m === B.month ? " selected" : ""}>${esc(monthName(m))}</option>`).join("")}</select>
+    <input id="ba-q" type="search" placeholder="Поиск: контрагент, комментарий, сумма" value="${esc(B.q || "")}" style="min-width:240px;flex:1"></div>
+  <div class="tglbar">${groups.map(([t, l]) => `<div class="tglg"><span class="k">${t}:</span>${l.map(chip).join("")}</div>`).join("")}<div class="tglg"><button class="btn small" data-act="ba-showall">Показать все</button></div></div>
+  ${shown.length ? `<div class="accgrid">${shown.map(panel).join("")}</div>` : `<div class="panel empty">Все окна скрыты. Нажмите на счёт выше, чтобы открыть его окно.</div>`}`;
+  $("#ba-month").onchange = e => { B.month = e.target.value; vByAcc(); };
+  let tq; $("#ba-q").oninput = e => { clearTimeout(tq); tq = setTimeout(() => { B.q = e.target.value; const pos = e.target.selectionStart; vByAcc(); const el = $("#ba-q"); el.focus(); try { el.setSelectionRange(pos, pos); } catch (x) {} }, 250); };
+}
 const sortOps = (a, b) => (b.op_date || "").localeCompare(a.op_date || "") || (b.op_time || "").localeCompare(a.op_time || "") || (b.created_at || "").localeCompare(a.created_at || "");
 const months = () => [...new Set(S.ops.map(o => (o.op_date || "").slice(0, 7)).filter(Boolean))].sort().reverse();
 
@@ -418,8 +462,8 @@ function loadXlsx() {
   if (!xlsxLib) xlsxLib = new Promise((ok, bad) => { const sc = document.createElement("script"); sc.src = "https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"; sc.onload = () => ok(window.XLSX); sc.onerror = () => { xlsxLib = null; bad(new Error("Не удалось загрузить модуль Excel. Проверьте интернет и попробуйте ещё раз.")); }; document.head.appendChild(sc); });
   return xlsxLib;
 }
-async function exportOps() {
-  const list = filteredOps(), f = S.f;
+async function exportOps(listArg, accArg, label) {
+  const list = listArg || filteredOps(), f = listArg ? { account: accArg || "", month: S.ba.month } : S.f;
   if (!list.length) { toast("Нет операций для выгрузки"); return; }
   let X; try { X = await loadXlsx(); } catch (e) { toast(e.message); return; }
   const prj = id => (S.projects.find(p => p.id === id) || {}).name || "";
@@ -441,7 +485,7 @@ async function exportOps() {
     [7, 10, 11].forEach(c => { const cell = ws[X.utils.encode_cell({ r, c })]; if (cell && cell.t === "n") cell.z = "#,##0.00"; });
   }
   const wb = X.utils.book_new(); X.utils.book_append_sheet(wb, ws, "Операции");
-  const part = [isMy() ? "мои" : "компания", f.month ? f.month : "", f.account || ""].filter(Boolean).join("_").replace(/[^\wа-яё_-]+/gi, "-");
+  const part = [label || (isMy() ? "мои" : "компания"), f.month ? f.month : "", f.account || ""].filter(Boolean).join("_").replace(/[^\wа-яё_-]+/gi, "-");
   X.writeFile(wb, `Операции_${part}_${today()}.xlsx`);
   toast(`Скачано: ${rows.length} операций`);
 }
@@ -623,7 +667,7 @@ function vOps() {
   const opt = (arr, val, all) => `<option value="">${all}</option>` + arr.map(x => Array.isArray(x) ? `<option value="${esc(x[0])}"${x[0] === val ? " selected" : ""}>${esc(x[1])}</option>` : `<option${x === val ? " selected" : ""}>${esc(x)}</option>`).join("");
   const whos = [...new Set([...s.people, ...S.ops.map(o => o.who).filter(Boolean)])];
   const cats = [...new Set([...s.out_cats, ...s.in_cats, ...S.ops.map(o => o.category).filter(Boolean)])];
-  $("#app").innerHTML = `<div class="row between"><h1>${isMy() ? "Мои операции" : "Операции компании"}</h1><div class="row"><button class="btn" data-act="export-ops" title="Скачать операции, которые сейчас показаны (с учётом фильтров)">Скачать в Excel</button>${canWrite() ? '<button class="btn primary" data-act="new-op">+ Операция</button>' : ""}</div></div>
+  $("#app").innerHTML = `<div class="row between"><div class="row" style="gap:14px"><h1>${isMy() ? "Мои операции" : "Операции компании"}</h1>${opsSwitch("list")}</div><div class="row"><button class="btn" data-act="export-ops" title="Скачать операции, которые сейчас показаны (с учётом фильтров)">Скачать в Excel</button>${canWrite() ? '<button class="btn primary" data-act="new-op">+ Операция</button>' : ""}</div></div>
   <div class="filters">
     <select id="f-type" aria-label="Тип">${opt([["in", "Приход"], ["out", "Расход"], ["transfer", "Переводы между счетами"]], f.type, "Все типы")}</select>
     <select id="f-month" aria-label="Месяц">${opt(months().map(m => [m, monthName(m)]), f.month, "Все месяцы")}</select>
@@ -1121,6 +1165,11 @@ document.addEventListener("click", async e => {
   else if (a === "logout") { closeMenu(); await S.sb.auth.signOut(); }
   else if (a === "open-file") { e.preventDefault(); openFile(t.dataset.path); }
   else if (a === "export-ops") exportOps();
+  else if (a === "ba-tgl") { const n = t.dataset.acc, h = S.ba.hidden; S.ba.hidden = h.includes(n) ? h.filter(x => x !== n) : [...h, n]; lsSet("cf-ba-hidden", S.ba.hidden); vByAcc(); }
+  else if (a === "ba-showall") { S.ba.hidden = []; lsSet("cf-ba-hidden", []); vByAcc(); }
+  else if (a === "ba-wide") { const n = t.dataset.acc, w = S.ba.wide; S.ba.wide = w.includes(n) ? w.filter(x => x !== n) : [...w, n]; lsSet("cf-ba-wide", S.ba.wide); vByAcc(); }
+  else if (a === "ba-xls") { const n = t.dataset.acc, B = S.ba; exportOps(accOpsOf(n).filter(o => !B.month || (o.op_date || "").startsWith(B.month)), n, "счёт"); }
+  else if (a === "ba-all") { S.pendingF = { account: t.dataset.acc, month: S.ba.month || "" }; location.hash = t.dataset.mine ? "my-ops" : "ops"; }
   else if (a === "new-op") { if (canWrite()) opModal(null, { type: t.dataset.type, project: t.dataset.project }); }
   else if (a === "new-project") projModal(null);
   else if (a === "edit-project") projModal(S.projects.find(x => x.id === t.dataset.id));
